@@ -58,7 +58,7 @@ class AttendanceService {
         'check_in_longitude': lon,
       },
     );
-    return json as Map<String, dynamic>;
+    return json;
   }
 
   Future<Map<String, dynamic>> checkOutOfClient(String notes) async {
@@ -66,6 +66,6 @@ class AttendanceService {
       '/attendance/site-checkout/',
       {'meeting_notes': notes},
     );
-    return json as Map<String, dynamic>;
+    return json;
   }
 }

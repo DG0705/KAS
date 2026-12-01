@@ -1,0 +1,191 @@
+{% extends "admin/base_site.html" %}
+{% load i18n static %}
+
+{% block extrahead %}
+  {{ block.super }}
+  {{ form.media }}
+  <style>
+    .kas-report-card {
+      max-width: 980px;
+      margin: 12px auto 32px;
+      background: #fff;
+      border: 1px solid #d9e2df;
+      border-radius: 10px;
+      box-shadow: 0 6px 24px rgba(20, 63, 52, 0.06);
+      padding: 26px 30px 30px;
+    }
+    .kas-report-card h1 {
+      font-size: 1.6rem;
+      margin: 0 0 6px;
+      color: #154c3f;
+    }
+    .kas-report-card .lead {
+      color: #52606d;
+      margin-bottom: 22px;
+    }
+    .kas-field {
+      margin-bottom: 18px;
+    }
+    .kas-field label {
+      display: block;
+      font-weight: 700;
+      color: #1f2933;
+      margin-bottom: 6px;
+    }
+    .kas-field .help {
+      color: #6b7785;
+      font-size: 0.85rem;
+      margin-top: 4px;
+    }
+    .kas-field .errorlist {
+      color: #b42318;
+      margin: 4px 0 0;
+      padding-left: 18px;
+    }
+    .kas-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(220px, 1fr));
+      gap: 16px;
+    }
+    .kas-actions {
+      margin-top: 26px;
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .kas-actions .btn-kas {
+      background: #1f6f5b;
+      border-color: #1f6f5b;
+      color: #fff;
+      font-weight: 700;
+      padding: 10px 18px;
+      border-radius: 8px;
+    }
+    .kas-actions .btn-kas:hover {
+      background: #154c3f;
+      border-color: #154c3f;
+      color: #fff;
+    }
+    .kas-note {
+      margin-top: 20px;
+      padding: 14px 16px;
+      background: #f2f7f5;
+      border-left: 4px solid #1f6f5b;
+      border-radius: 6px;
+      color: #334e45;
+      font-size: 0.92rem;
+    }
+    .kas-period-fields {
+      display: none;
+    }
+    .kas-period-fields.is-visible {
+      display: block;
+    }
+    .kas-hint {
+      font-size: 0.9rem;
+      color: #52606d;
+      margin-top: 4px;
+    }
+    @media (max-width: 700px) {
+      .kas-grid { grid-template-columns: 1fr; }
+      .kas-report-card { padding: 18px; }
+    }
+  </style>
+{% endblock %}
+
+{% block content %}
+  <div class="kas-report-card">
+    <h1>Attendance Reports</h1>
+    <p class="lead">
+      Select an employee, choose a monthly or custom date range, and download a
+      formatted Excel workbook with daily attendance, working hours and a summary.
+    </p>
+
+    {% if form.non_field_errors %}
+      <div class="alert alert-danger">{{ form.non_field_errors }}</div>
+    {% endif %}
+
+    <form method="post" novalidate>
+      {% csrf_token %}
+
+      <div class="kas-field">
+        <label for="{{ form.employee.id_for_label }}">{{ form.employee.label }}</label>
+        {{ form.employee }}
+        {% if form.employee.help_text %}<div class="help">{{ form.employee.help_text }}</div>{% endif %}
+        {{ form.employee.errors }}
+      </div>
+
+      <div class="kas-field">
+        <label for="{{ form.report_type.id_for_label }}">{{ form.report_type.label }}</label>
+        {{ form.report_type }}
+        {{ form.report_type.errors }}
+      </div>
+
+      <div class="kas-period-fields" data-report-type="monthly">
+        <div class="kas-grid">
+          <div class="kas-field">
+            <label for="{{ form.month.id_for_label }}">{{ form.month.label }}</label>
+            {{ form.month }}
+            {{ form.month.errors }}
+          </div>
+          <div class="kas-field">
+            <label for="{{ form.year.id_for_label }}">{{ form.year.label }}</label>
+            {{ form.year }}
+            {{ form.year.errors }}
+          </div>
+        </div>
+      </div>
+
+      <div class="kas-period-fields" data-report-type="custom">
+        <div class="kas-grid">
+          <div class="kas-field">
+            <label for="{{ form.start_date.id_for_label }}">{{ form.start_date.label }}</label>
+            {{ form.start_date }}
+            {{ form.start_date.errors }}
+          </div>
+          <div class="kas-field">
+            <label for="{{ form.end_date.id_for_label }}">{{ form.end_date.label }}</label>
+            {{ form.end_date }}
+            {{ form.end_date.errors }}
+          </div>
+        </div>
+        <div class="kas-hint">The end date cannot be earlier than the start date.</div>
+      </div>
+
+      <div class="kas-actions">
+        <button type="submit" class="btn btn-kas">
+          <i class="fas fa-file-excel"></i>&nbsp; Generate &amp; Download Excel
+        </button>
+        <a class="btn btn-default" href="{% url 'admin:index' %}">Back to dashboard</a>
+      </div>
+    </form>
+
+    <div class="kas-note">
+      <strong>Report rules:</strong> working hours use completed punch-in/punch-out
+      sessions only. Multiple sessions on the same day are summed, breaks are not
+      counted, open punch-ins are marked <em>Incomplete</em>, and sessions crossing
+      midnight are attributed to the punch-in date. Auto-closed records are flagged
+      and are not treated as verified physical punch-outs. Dates with no record are
+      reported as <em>Absent</em>; KAS does not model weekends or holidays.
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      var select = document.getElementById("{{ form.report_type.id_for_label }}");
+      var blocks = document.querySelectorAll(".kas-period-fields");
+      if (!select) return;
+
+      function update() {
+        blocks.forEach(function (block) {
+          var show = block.getAttribute("data-report-type") === select.value;
+          block.classList.toggle("is-visible", show);
+        });
+      }
+
+      select.addEventListener("change", update);
+      update();
+    })();
+  </script>
+{% endblock %}

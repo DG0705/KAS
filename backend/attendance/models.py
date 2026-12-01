@@ -26,6 +26,11 @@ class Attendance(models.Model):
         COMPLETED = "completed", "Completed"
         PENDING = "pending", "Pending"
 
+    class PunchOutSource(models.TextChoices):
+        EMPLOYEE = "employee", "Employee punch-out"
+        AUTO = "auto", "Automatic midnight sweep"
+        ADMIN = "admin", "Administrative correction"
+
     employee = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -66,6 +71,15 @@ class Attendance(models.Model):
         choices=Status.choices,
         default=Status.PRESENT,
     )
+    punch_out_source = models.CharField(
+        max_length=20,
+        choices=PunchOutSource.choices,
+        default=PunchOutSource.EMPLOYEE,
+        help_text=(
+            "How the record was closed. Automatic midnight sweeps are not proof "
+            "that the employee physically punched out."
+        ),
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -75,6 +89,7 @@ class Attendance(models.Model):
             models.Index(fields=["employee", "-punch_in"]),
             models.Index(fields=["attendance_type", "-punch_in"]),
             models.Index(fields=["status"]),
+            models.Index(fields=["punch_out"]),
         ]
         constraints = [
             models.UniqueConstraint(
@@ -105,12 +120,36 @@ class Attendance(models.Model):
         return f"{self.employee} - {self.attendance_type} - {punch_date}"
     
     @property
+    def duration(self):
+        """Return the completed duration, or ``None`` for an open/invalid session."""
+        if not self.punch_in or not self.punch_out:
+            return None
+        if self.punch_out <= self.punch_in:
+            return None
+        return self.punch_out - self.punch_in
+
+    @property
+    def duration_hours(self):
+        duration = self.duration
+        if duration is None:
+            return None
+        return round(duration.total_seconds() / 3600, 2)
+
+    @property
     def total_hours(self):
-        if self.punch_in and self.punch_out:
-            time_diff = self.punch_out - self.punch_in
-            hours = time_diff.total_seconds() / 3600
-            return round(hours, 2)
-        return "Active Shift"
+        return self.duration_hours
+
+    @property
+    def is_incomplete(self):
+        return self.punch_out is None
+
+    @property
+    def is_auto_closed(self):
+        return self.punch_out_source == self.PunchOutSource.AUTO
+
+    @property
+    def has_invalid_timestamps(self):
+        return bool(self.punch_in and self.punch_out and self.punch_out <= self.punch_in)
 
 
 class SiteVisit(models.Model):

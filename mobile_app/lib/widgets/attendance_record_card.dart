@@ -13,7 +13,16 @@ class AttendanceRecordCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isOpen = record.isOpen;
+    final isActive = record.isOpen;
+    final needsAttention = record.isAutoClosed ||
+        record.isIncomplete ||
+        record.hasInvalidTimestamps;
+
+    final chipColor = isActive
+        ? const Color(0xFFDDF3E7)
+        : needsAttention
+            ? const Color(0xFFFCEFD5)
+            : const Color(0xFFE8ECEF);
 
     return Card(
       child: Padding(
@@ -31,10 +40,8 @@ class AttendanceRecordCard extends StatelessWidget {
                 ),
                 Chip(
                   visualDensity: VisualDensity.compact,
-                  label: Text(isOpen ? 'Active' : record.status.label),
-                  backgroundColor: isOpen
-                      ? const Color(0xFFDDF3E7)
-                      : const Color(0xFFE8ECEF),
+                  label: Text(record.displayStatus),
+                  backgroundColor: chipColor,
                 ),
               ],
             ),
@@ -54,6 +61,13 @@ class AttendanceRecordCard extends StatelessWidget {
                 ),
               ],
             ),
+            if (record.hasCompletedDuration) ...[
+              const SizedBox(height: 10),
+              _InfoLine(
+                icon: Icons.timelapse,
+                text: 'Worked ${record.workingHours!.toStringAsFixed(2)} hours',
+              ),
+            ],
             const SizedBox(height: 10),
             Row(
               children: [
@@ -65,18 +79,68 @@ class AttendanceRecordCard extends StatelessWidget {
                 ),
                 const SizedBox(width: 8),
                 Text(record.attendanceType.label),
-                const Spacer(),
-                const Icon(Icons.location_on_outlined, size: 18),
-                const SizedBox(width: 4),
-                Text(
-                  '${record.latitude.toStringAsFixed(4)}, ${record.longitude.toStringAsFixed(4)}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
+                if (record.hasLocation) ...[
+                  const Spacer(),
+                  const Icon(Icons.location_on_outlined, size: 18),
+                  const SizedBox(width: 4),
+                  Text(
+                    '${record.latitude!.toStringAsFixed(4)}, '
+                    '${record.longitude!.toStringAsFixed(4)}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
               ],
             ),
+            if (needsAttention) ...[
+              const SizedBox(height: 10),
+              _InfoLine(
+                icon: Icons.info_outline,
+                text: _attentionMessage(record),
+              ),
+            ],
           ],
         ),
       ),
+    );
+  }
+
+  String _attentionMessage(AttendanceRecord record) {
+    if (record.hasInvalidTimestamps) {
+      return 'Punch-out is not after punch-in. Ask an admin to correct it.';
+    }
+    if (record.isAutoClosed) {
+      return 'Closed automatically at midnight. Please confirm the punch-out time.';
+    }
+    if (record.isIncomplete) {
+      return 'No punch-out recorded yet. Punch out to complete this session.';
+    }
+    return '';
+  }
+}
+
+class _InfoLine extends StatelessWidget {
+  const _InfoLine({
+    required this.icon,
+    required this.text,
+  });
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 18),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+      ],
     );
   }
 }

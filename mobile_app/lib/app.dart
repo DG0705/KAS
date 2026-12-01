@@ -43,7 +43,7 @@ class AttendanceApp extends StatelessWidget {
           elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(8),
-            side: BorderSide(color: Colors.black.withOpacity(0.06)),
+            side: BorderSide(color: Colors.black.withValues(alpha: 0.06)),
           ),
         ),
       ),

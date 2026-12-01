@@ -1,18 +1,21 @@
 from django.urls import path
+
 from .views import (
-    PunchInView, 
-    PunchOutView, 
-    AttendanceHistoryView, 
+    PunchInView,
+    PunchOutView,
+    AttendanceHistoryView,
     AutoPunchOutView,
     SiteVisitCheckInView,
-    SiteVisitCheckOutView  
+    SiteVisitCheckOutView,
 )
+
+app_name = "attendance"
 
 urlpatterns = [
     # Existing Attendance Routes
     path("punch-in/", PunchInView.as_view(), name="punch-in"),
     path("punch-out/", PunchOutView.as_view(), name="punch-out"),
-    path("history/", AttendanceHistoryView.as_view(), name="attendance-history"),
+    path("history/", AttendanceHistoryView.as_view(), name="history"),
     path("auto-punch-out/", AutoPunchOutView.as_view(), name="auto-punch-out"),
 
     # 🚨 NEW: Field Force Management (FFM) Routes

@@ -1,7 +1,12 @@
 import os
 import mimetypes
+import secrets
+import sys
+import warnings
 from datetime import timedelta
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 import dj_database_url
 
@@ -23,12 +28,41 @@ def env_list(name: str, default: str = "") -> list[str]:
     value = os.getenv(name, default)
     return [item.strip() for item in value.split(",") if item.strip()]
 
-SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "unsafe-development-key-change-before-deployment")
 DEBUG = env_bool("DJANGO_DEBUG", False)
+DJANGO_TESTING = os.getenv("DJANGO_TESTING", "").strip().lower() in {"1", "true", "yes", "on"} or (
+    len(sys.argv) > 1 and sys.argv[1] in {"test", "pytest"}
+)
 
-ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", ["localhost", "127.0.0.1", "0.0.0.0", "192.168.56.1"])
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "").strip()
+if not SECRET_KEY:
+    # Never ship a hardcoded production signing key. Local development and the
+    # test runner get a random per-process key; production fails loudly.
+    if DEBUG or DJANGO_TESTING:
+        SECRET_KEY = secrets.token_urlsafe(64)
+        warnings.warn(
+            "DJANGO_SECRET_KEY is not set. Using an ephemeral development key. "
+            "Set DJANGO_SECRET_KEY before deploying.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+    else:
+        raise ImproperlyConfigured(
+            "DJANGO_SECRET_KEY must be set when DJANGO_DEBUG is False. "
+            "Copy backend/.env.example to backend/.env and set a long random value."
+        )
+
+ALLOWED_HOSTS = env_list("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1,0.0.0.0,192.168.56.1")
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173")
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS")
+
+# Office Wi-Fi enforcement. Keep this configurable because office public IPs
+# change. Leave empty to disable IP pinning for office punch-in/punch-out.
+OFFICE_ALLOWED_IPS = env_list("OFFICE_ALLOWED_IPS", "223.181.57.171")
+TRUST_X_FORWARDED_FOR = env_bool("TRUST_X_FORWARDED_FOR", True)
+
+# Scheduled automatic punch-out authentication. The shared secret is read from
+# the environment and is never stored in source control.
+AUTO_PUNCH_OUT_SECRET = os.getenv("AUTO_PUNCH_OUT_SECRET", "").strip()
 
 INSTALLED_APPS = [
     'jazzmin',
@@ -55,7 +89,8 @@ JAZZMIN_SETTINGS = {
     "site_header": "KAS Attendance",
     "site_brand": "HR Dashboard",
     "welcome_sign": "Welcome to the KAS HR Portal",
-    
+    "copyright": "KAS",
+
     # Add icons to your sidebar menus (using FontAwesome class names)
     "icons": {
         "accounts.Employee": "fas fa-users",
@@ -63,13 +98,33 @@ JAZZMIN_SETTINGS = {
         "attendance.SiteVisit": "fas fa-handshake",
         "auth.Group": "fas fa-shield-alt",
     },
-    
+
+    "order_with_respect_to": [
+        "accounts",
+        "accounts.Employee",
+        "attendance",
+        "attendance.Attendance",
+        "attendance.SiteVisit",
+        "attendance-reports",
+    ],
+
+    "custom_links": {
+        "attendance": [
+            {
+                "name": "Attendance Reports",
+                "url": "/admin/attendance-report/",
+                "icon": "fas fa-file-excel",
+                "permissions": ["attendance.view_attendance"],
+            }
+        ],
+    },
+
     # Make the UI slightly more compact for data viewing
     "ui_tweaks": {
-        "theme": "lumen", # A clean, professional theme
+        "theme": "lumen",  # A clean, professional theme
         "navbar": "navbar-dark",
         "sidebar": "sidebar-dark-primary",
-    }
+    },
 }
 
 MIDDLEWARE = [
@@ -113,10 +168,11 @@ if os.getenv("DATABASE_URL"):
         )
     }
 else:
+    sqlite_db_path = os.getenv("SQLITE_DB_PATH", "").strip()
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
+            'NAME': Path(sqlite_db_path) if sqlite_db_path else BASE_DIR / 'db.sqlite3',
         }
     }
 
@@ -132,6 +188,21 @@ LANGUAGE_CODE = 'en-us'
 TIME_ZONE = os.getenv("DJANGO_TIME_ZONE", "Asia/Kolkata")
 USE_I18N = True
 USE_TZ = True
+
+# --- Security settings (safe defaults, overridable by environment) ---
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "same-origin"
+X_FRAME_OPTIONS = "DENY"
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SECURE_SSL_REDIRECT = env_bool("DJANGO_SECURE_SSL_REDIRECT", False)
+SESSION_COOKIE_SECURE = env_bool("DJANGO_SESSION_COOKIE_SECURE", not DEBUG)
+CSRF_COOKIE_SECURE = env_bool("DJANGO_CSRF_COOKIE_SECURE", not DEBUG)
+SESSION_COOKIE_HTTPONLY = True
+CSRF_COOKIE_HTTPONLY = False
+SECURE_HSTS_SECONDS = int(os.getenv("DJANGO_SECURE_HSTS_SECONDS", "0"))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env_bool("DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS", False)
+SECURE_HSTS_PRELOAD = env_bool("DJANGO_SECURE_HSTS_PRELOAD", False)
+DATA_UPLOAD_MAX_MEMORY_SIZE = 10 * 1024 * 1024
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': ('rest_framework_simplejwt.authentication.JWTAuthentication',),
@@ -173,12 +244,26 @@ WHITENOISE_MANIFEST_STRICT = False
 # 🚨 ADD THIS LINE BACK: Cloudinary's older code strictly requires this variable to exist
 STATICFILES_STORAGE = 'django.contrib.staticfiles.storage.StaticFilesStorage'
 
-# The modern Storage Engine (Zero compression crashes, keeps Cloudinary for media)
-STORAGES = {
-    "default": {
-        "BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage",
-    },
-    "staticfiles": {
-        "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
-    },
-}
+# Cloudinary is optional. Only enable it when credentials are configured;
+# otherwise use local filesystem storage so development and tests are reliable.
+CLOUDINARY_URL = os.getenv("CLOUDINARY_URL", "").strip()
+CLOUDINARY_CLOUD_NAME = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip()
+
+if CLOUDINARY_URL or CLOUDINARY_CLOUD_NAME:
+    STORAGES = {
+        "default": {
+            "BACKEND": "cloudinary_storage.storage.MediaCloudinaryStorage",
+        },
+        "staticfiles": {
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+        },
+    }
+else:
+    STORAGES = {
+        "default": {
+            "BACKEND": "django.core.files.storage.FileSystemStorage",
+        },
+        "staticfiles": {
+            "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",
+        },
+    }

@@ -28,4 +28,15 @@ class Employee {
       createdAt: DateTime.tryParse(json['created_at'] as String? ?? ''),
     );
   }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'name': name,
+      'email': email,
+      'phone': phone,
+      'role': role,
+      'created_at': createdAt?.toIso8601String(),
+    };
+  }
 }

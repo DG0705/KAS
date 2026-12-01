@@ -138,7 +138,10 @@ class _PunchInScreenState extends State<PunchInScreen> {
           // Information card replacing the old selfie UI
           Card(
             elevation: 0,
-            color: Theme.of(context).colorScheme.surfaceContainerHighest.withOpacity(0.5),
+            color: Theme.of(context)
+                .colorScheme
+                .surfaceContainerHighest
+                .withValues(alpha: 0.5),
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Row(

@@ -268,7 +268,7 @@ class _StatusPanel extends StatelessWidget {
             Text(
               isActive
                   ? 'Punch in: ${DateFormatters.dateTime(activeRecord!.punchIn)}'
-                  : 'Capture location and selfie before punching in.',
+                  : 'Choose Office or Site, then capture GPS location where required.',
             ),
             if (isActive) ...[
               const SizedBox(height: 8),

@@ -1,4 +1,8 @@
 class AppConfig {
-  // 🚨 We removed String.fromEnvironment so it cannot possibly use the local IP
-  static const String apiBaseUrl = 'https://kas-j2r9.onrender.com/api'; 
+  /// Production API by default. Override for local development with:
+  /// `flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000/api`
+  static const String apiBaseUrl = String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'https://kas-j2r9.onrender.com/api',
+  );
 }

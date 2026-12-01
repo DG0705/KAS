@@ -8,6 +8,9 @@ class AttendanceSerializer(serializers.ModelSerializer):
     employee_name = serializers.CharField(source="employee.name", read_only=True)
     employee_email = serializers.EmailField(source="employee.email", read_only=True)
     selfie_url = serializers.SerializerMethodField()
+    working_hours = serializers.SerializerMethodField()
+    is_incomplete = serializers.BooleanField(read_only=True)
+    is_auto_closed = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Attendance
@@ -24,6 +27,10 @@ class AttendanceSerializer(serializers.ModelSerializer):
             "selfie_url",
             "attendance_type",
             "status",
+            "punch_out_source",
+            "working_hours",
+            "is_incomplete",
+            "is_auto_closed",
             "created_at",
         )
         read_only_fields = fields
@@ -35,6 +42,9 @@ class AttendanceSerializer(serializers.ModelSerializer):
         if request:
             return request.build_absolute_uri(obj.selfie.url)
         return obj.selfie.url
+
+    def get_working_hours(self, obj):
+        return obj.duration_hours
 
 
 class PunchInSerializer(serializers.ModelSerializer):
@@ -53,9 +63,10 @@ class PunchInSerializer(serializers.ModelSerializer):
                 {"detail": "You are already punched in. Please punch out first."}
             )
 
-        # 🚨 Enforce location for site punch-ins
-        if attrs.get('attendance_type') == 'site':
-            if not attrs.get('latitude') or not attrs.get('longitude'):
+        # Enforce location for site punch-ins. Use ``is None`` so valid 0
+        # coordinates are not rejected.
+        if attrs.get("attendance_type") == "site":
+            if attrs.get("latitude") is None or attrs.get("longitude") is None:
                 raise serializers.ValidationError(
                     {"detail": "Latitude and longitude are required for Site punch-ins."}
                 )
