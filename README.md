@@ -11,7 +11,7 @@ and client meetings.
 - Multiple attendance sessions per day, with correct working-hour totals.
 - Client site-visit workflow (`in_progress` -> `completed`) with notes and map links.
 - Admin-only, employee-wise Excel reports for a month or a custom date range.
-- Professional `.xlsx` workbook with Summary, Daily Attendance, and Session Details.
+- Professional `.xlsx` workbook with Daily Attendance, Summary, and Session Details.
 - Automatic midnight safety sweep that flags auto-closed sessions instead of
   silently treating them as verified punch-outs.
 - Django admin with searchable attendance, duration display, filters, and protected
@@ -78,8 +78,11 @@ computer's LAN address, for example `http://192.168.1.25:8000/api`. Without a
 - Sessions whose punch-out is not after their punch-in are **Invalid** and excluded.
 - Sessions closed by the midnight safety sweep are **Auto-closed**, included in totals,
   and clearly flagged because a physical punch-out was not verified.
-- Calendar dates without a record are reported as **Absent**. Weekends and holidays
-  are not modelled yet, so HR should interpret those rows accordingly.
+- Every Sunday is a **Paid Weekly Off**. Sundays are never marked Absent, do not count as
+  working days or absence days, are excluded from working-hour totals, and do not reduce
+  any leave balance. No leave or attendance records are created for Sundays.
+- Calendar dates without a record are reported as **Absent** only when they are not
+  Sundays.
 - Future dates are marked **Future**; today without a record is **No Record Yet**.
 
 ## Excel reports
@@ -90,14 +93,19 @@ Administrators can generate an employee-wise `.xlsx` report from
 - a full month, or
 - any custom date range up to 366 days.
 
-The workbook contains:
+The **Daily Attendance** sheet is the primary report and opens first. The workbook
+contains:
 
-1. **Summary** - employee details, day/session counts, anomalies, total hours, averages,
-   office/site day counts, and calculation notes.
-2. **Daily Attendance** - one row per calendar date, with first punch-in, last punch-out,
-   daily totals, status, and remarks.
+1. **Daily Attendance** - one row per calendar date with exactly these columns:
+   `Sr. No.`, `Date`, `Day`, `Employee Name`, `Punch In`, `Punch Out`,
+   `Working Hours`, `Attendance Status`. Dates use `DD-MM-YYYY`, working hours use
+   `HH:MM` (for example `08:30`), the header is frozen and filtered, and Sundays are
+   highlighted light grey as `Paid Weekly Off`.
+2. **Summary** - employee details, calendar/working/paid-weekly-off day counts,
+   anomalies, total hours, averages, office/site day counts, and calculation notes.
 3. **Session Details** - every session with punch-in/out, type, duration, punch-out
-   source, and anomaly remarks.
+   source, and anomaly remarks. Sunday punch records are kept here for audit only and
+   are excluded from totals.
 
 Reports are generated on the server only. There is no public export endpoint. Only
 superusers, or staff members whose role is `admin`, can download them.

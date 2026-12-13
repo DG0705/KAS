@@ -1,5 +1,6 @@
 from datetime import date, datetime, timedelta
 from io import BytesIO
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
@@ -12,6 +13,13 @@ from accounts.models import Employee
 
 from .models import Attendance
 from .reporting import build_report_filename
+
+# ---------------------------------------------------------------------------
+# Fixed reference date
+# ---------------------------------------------------------------------------
+# Report statuses such as Absent / Future / No Record Yet depend on "today".
+# Pinning the report reference date keeps the suite stable over time.
+REPORT_TODAY = date(2027, 1, 1)
 
 
 def local_dt(year, month, day, hour=0, minute=0):
@@ -45,6 +53,11 @@ def summary_value(ws, label):
     raise AssertionError(f"Summary label not found: {label}")
 
 
+def hours_to_minutes(value):
+    hours, minutes = str(value).split(":")
+    return int(hours) * 60 + int(minutes)
+
+
 @override_settings(AUTO_PUNCH_OUT_SECRET="test-secret")
 class AttendanceReportTests(TestCase):
     def setUp(self):
@@ -65,6 +78,13 @@ class AttendanceReportTests(TestCase):
             name="Other Employee",
         )
         self.client.force_login(self.admin)
+
+        today_patcher = patch(
+            "attendance.reporting.timezone.localdate",
+            return_value=REPORT_TODAY,
+        )
+        today_patcher.start()
+        self.addCleanup(today_patcher.stop)
 
     def create_session(
         self,
@@ -117,15 +137,16 @@ class AttendanceReportTests(TestCase):
 
         wb = workbook_from_response(response)
         self.assertEqual(
-            wb.sheetnames, ["Summary", "Daily Attendance", "Session Details"]
+            wb.sheetnames, ["Daily Attendance", "Summary", "Session Details"]
         )
         daily = sheet(wb, "Daily Attendance")
         row = daily_row(daily, date(2026, 12, 1))
         self.assertEqual(row[3].value, "Demo Employee")
-        self.assertEqual(row[4].value, self.employee.id)
-        self.assertEqual(row[5].value, self.employee.email)
-        self.assertEqual(row[11].value, "Present")
-        self.assertEqual(row[9].value, 4.0)
+        self.assertEqual(row[4].value, local_dt(2026, 12, 1, 9).replace(tzinfo=None))
+        self.assertEqual(row[5].value, local_dt(2026, 12, 1, 13).replace(tzinfo=None))
+        self.assertEqual(row[6].value, "04:00")
+        self.assertEqual(row[7].value, "Present")
+        self.assertEqual(row[1].number_format, "DD-MM-YYYY")
 
         summary = sheet(wb, "Summary")
         self.assertEqual(summary_value(summary, "Employee Name"), "Demo Employee")
@@ -133,7 +154,9 @@ class AttendanceReportTests(TestCase):
         self.assertEqual(
             summary_value(summary, "Email"), "demo.employee@example.com"
         )
-        self.assertEqual(summary_value(summary, "Total days in reporting period"), 31)
+        self.assertEqual(
+            summary_value(summary, "Total calendar days in reporting period"), 31
+        )
 
     def test_non_admin_staff_cannot_download(self):
         staff_employee = Employee.objects.create_user(
@@ -199,13 +222,24 @@ class AttendanceReportTests(TestCase):
         )
         wb = workbook_from_response(response)
         summary = sheet(wb, "Summary")
-        self.assertEqual(summary_value(summary, "Total days in reporting period"), 2)
+        self.assertEqual(
+            summary_value(summary, "Total calendar days in reporting period"), 2
+        )
+        self.assertEqual(
+            summary_value(summary, "Working days (excludes paid weekly offs)"), 1
+        )
+        self.assertEqual(
+            summary_value(summary, "Paid weekly off days (Sundays)"), 1
+        )
         self.assertEqual(summary_value(summary, "Total working hours"), 6.0)
         daily = sheet(wb, "Daily Attendance")
-        self.assertEqual(daily_row(daily, date(2026, 12, 5))[9].value, 6.0)
-        # Dec 6, 2026 is after the current date (Dec 1, 2026 in this project),
-        # so a date with no record is correctly reported as Future.
-        self.assertEqual(daily_row(daily, date(2026, 12, 6))[11].value, "Future")
+        self.assertEqual(daily_row(daily, date(2026, 12, 5))[6].value, "06:00")
+        sunday = daily_row(daily, date(2026, 12, 6))
+        self.assertEqual(sunday[2].value, "Sunday")
+        self.assertEqual(sunday[6].value, "00:00")
+        self.assertEqual(sunday[7].value, "Paid Weekly Off")
+        self.assertIsNone(sunday[4].value)
+        self.assertIsNone(sunday[5].value)
 
     def test_no_attendance_records_generates_a_valid_workbook(self):
         response = self.post_report(month="1", year="2020")
@@ -213,12 +247,25 @@ class AttendanceReportTests(TestCase):
         self.assertEqual(response.status_code, 200)
         wb = workbook_from_response(response)
         summary = sheet(wb, "Summary")
-        self.assertEqual(summary_value(summary, "Total days in reporting period"), 31)
+        self.assertEqual(
+            summary_value(summary, "Total calendar days in reporting period"), 31
+        )
+        self.assertEqual(
+            summary_value(summary, "Working days (excludes paid weekly offs)"), 27
+        )
+        self.assertEqual(
+            summary_value(summary, "Paid weekly off days (Sundays)"), 4
+        )
         self.assertEqual(summary_value(summary, "Days with recorded attendance"), 0)
-        self.assertEqual(summary_value(summary, "Absent days (no record)"), 31)
+        self.assertEqual(summary_value(summary, "Absent days (no record)"), 27)
         self.assertEqual(summary_value(summary, "Total working hours"), 0)
+
         daily = sheet(wb, "Daily Attendance")
-        self.assertEqual(daily_row(daily, date(2020, 1, 15))[11].value, "Absent")
+        self.assertEqual(daily_row(daily, date(2020, 1, 15))[7].value, "Absent")
+        sunday = daily_row(daily, date(2020, 1, 5))
+        self.assertEqual(sunday[2].value, "Sunday")
+        self.assertEqual(sunday[6].value, "00:00")
+        self.assertEqual(sunday[7].value, "Paid Weekly Off")
 
     def test_multiple_sessions_are_summed_without_counting_the_break(self):
         self.create_session(local_dt(2026, 12, 2, 9), local_dt(2026, 12, 2, 13))
@@ -229,13 +276,12 @@ class AttendanceReportTests(TestCase):
         daily = sheet(wb, "Daily Attendance")
         row = daily_row(daily, date(2026, 12, 2))
 
-        self.assertEqual(row[7].value, local_dt(2026, 12, 2, 9).replace(tzinfo=None))
+        self.assertEqual(row[4].value, local_dt(2026, 12, 2, 9).replace(tzinfo=None))
         self.assertEqual(
-            row[8].value, local_dt(2026, 12, 2, 18, 30).replace(tzinfo=None)
+            row[5].value, local_dt(2026, 12, 2, 18, 30).replace(tzinfo=None)
         )
-        self.assertEqual(row[9].value, 8.5)
-        self.assertEqual(row[10].value, timedelta(hours=8, minutes=30))
-        self.assertIn("2 attendance sessions", row[12].value)
+        self.assertEqual(row[6].value, "08:30")
+        self.assertEqual(row[7].value, "Present")
 
         summary = sheet(wb, "Summary")
         self.assertEqual(summary_value(summary, "Completed sessions"), 2)
@@ -244,6 +290,17 @@ class AttendanceReportTests(TestCase):
         self.assertEqual(
             summary_value(summary, "Average working hours per attended day"), 8.5
         )
+
+    def test_single_session_displays_hh_mm(self):
+        self.create_session(local_dt(2026, 12, 1, 9), local_dt(2026, 12, 1, 18))
+
+        response = self.post_report()
+        wb = workbook_from_response(response)
+        daily = sheet(wb, "Daily Attendance")
+        row = daily_row(daily, date(2026, 12, 1))
+
+        self.assertEqual(row[6].value, "09:00")
+        self.assertEqual(row[7].value, "Present")
 
     def test_incomplete_session_is_flagged_and_not_counted(self):
         self.create_session(local_dt(2026, 12, 3, 9), local_dt(2026, 12, 3, 11))
@@ -254,9 +311,10 @@ class AttendanceReportTests(TestCase):
         daily = sheet(wb, "Daily Attendance")
         row = daily_row(daily, date(2026, 12, 3))
 
-        self.assertEqual(row[9].value, 2.0)
-        self.assertEqual(row[11].value, "Incomplete")
-        self.assertIn("open session", row[12].value.lower())
+        self.assertEqual(row[4].value, local_dt(2026, 12, 3, 9).replace(tzinfo=None))
+        self.assertEqual(row[5].value, local_dt(2026, 12, 3, 11).replace(tzinfo=None))
+        self.assertEqual(row[6].value, "02:00")
+        self.assertEqual(row[7].value, "Incomplete")
 
         summary = sheet(wb, "Summary")
         self.assertEqual(summary_value(summary, "Completed sessions"), 1)
@@ -273,30 +331,31 @@ class AttendanceReportTests(TestCase):
         daily = sheet(wb, "Daily Attendance")
         row = daily_row(daily, date(2026, 12, 4))
 
-        self.assertEqual(row[9].value, 2.0)
-        self.assertEqual(row[11].value, "Present")
-        self.assertIn("midnight", row[12].value.lower())
-        self.assertEqual(daily_row(daily, date(2026, 12, 5))[11].value, "Future")
+        self.assertEqual(row[4].value, local_dt(2026, 12, 4, 23).replace(tzinfo=None))
+        self.assertEqual(row[5].value, local_dt(2026, 12, 5, 1).replace(tzinfo=None))
+        self.assertEqual(row[6].value, "02:00")
+        self.assertEqual(row[7].value, "Present")
+        self.assertEqual(daily_row(daily, date(2026, 12, 5))[7].value, "Absent")
 
         sessions = sheet(wb, "Session Details")
         session_date = sessions.cell(row=6, column=2).value
         if isinstance(session_date, datetime):
             session_date = session_date.date()
         self.assertEqual(session_date, date(2026, 12, 4))
+        self.assertIn("midnight", sessions.cell(row=6, column=14).value.lower())
 
     def test_invalid_timestamp_sequence_is_flagged_and_excluded(self):
         self.create_session(
-            local_dt(2026, 12, 6, 10), local_dt(2026, 12, 6, 9)
+            local_dt(2026, 12, 7, 10), local_dt(2026, 12, 7, 9)
         )
 
         response = self.post_report()
         wb = workbook_from_response(response)
         daily = sheet(wb, "Daily Attendance")
-        row = daily_row(daily, date(2026, 12, 6))
+        row = daily_row(daily, date(2026, 12, 7))
 
-        self.assertEqual(row[9].value, 0)
-        self.assertEqual(row[11].value, "Invalid")
-        self.assertIn("invalid", row[12].value.lower())
+        self.assertEqual(row[6].value, "00:00")
+        self.assertEqual(row[7].value, "Invalid")
 
         summary = sheet(wb, "Summary")
         self.assertEqual(summary_value(summary, "Invalid sessions"), 1)
@@ -314,13 +373,14 @@ class AttendanceReportTests(TestCase):
         daily = sheet(wb, "Daily Attendance")
         row = daily_row(daily, date(2026, 12, 7))
 
-        self.assertEqual(row[11].value, "Present")
-        self.assertIn("auto-closed", row[12].value.lower())
+        self.assertEqual(row[7].value, "Present")
         summary = sheet(wb, "Summary")
         self.assertEqual(
             summary_value(summary, "Auto-closed sessions (not verified punch-outs)"),
             1,
         )
+        sessions = sheet(wb, "Session Details")
+        self.assertIn("auto-closed", sessions.cell(row=6, column=14).value.lower())
 
     def test_summary_reconciles_with_daily_rows_and_employee_details(self):
         self.create_session(local_dt(2026, 12, 8, 9), local_dt(2026, 12, 8, 12))
@@ -334,15 +394,17 @@ class AttendanceReportTests(TestCase):
         response = self.post_report()
         wb = workbook_from_response(response)
         daily = sheet(wb, "Daily Attendance")
-        daily_hours = sum(
-            row[9] or 0
+        daily_minutes = sum(
+            hours_to_minutes(row[6])
             for row in daily.iter_rows(min_row=7, values_only=True)
             if isinstance(row[1], (date, datetime))
         )
         summary = sheet(wb, "Summary")
 
         self.assertAlmostEqual(
-            daily_hours, summary_value(summary, "Total working hours"), places=2
+            daily_minutes / 60,
+            summary_value(summary, "Total working hours"),
+            places=2,
         )
         self.assertEqual(summary_value(summary, "Completed sessions"), 3)
         self.assertEqual(summary_value(summary, "Office attendance days"), 2)
@@ -362,10 +424,152 @@ class AttendanceReportTests(TestCase):
         row = daily_row(daily, date(2026, 12, 10))
         self.assertEqual(daily.cell(row=6, column=1).font.bold, True)
         self.assertEqual(row[1].number_format, "DD-MM-YYYY")
-        self.assertEqual(row[7].number_format, "HH:MM AM/PM")
-        self.assertEqual(row[8].number_format, "HH:MM AM/PM")
-        self.assertEqual(row[9].number_format, "0.00")
-        self.assertEqual(row[10].number_format, "[h]:mm")
+        self.assertEqual(row[4].number_format, "HH:MM AM/PM")
+        self.assertEqual(row[5].number_format, "HH:MM AM/PM")
+        self.assertEqual(row[7].font.bold, True)
+        self.assertEqual(daily.column_dimensions["A"].width, 8)
+        self.assertEqual(daily.column_dimensions["D"].width, 28)
+
+    def test_sunday_monthly_report_is_paid_weekly_off(self):
+        response = self.post_report()
+
+        self.assertEqual(response.status_code, 200)
+        wb = workbook_from_response(response)
+        daily = sheet(wb, "Daily Attendance")
+
+        sundays = [date(2026, 12, 6), date(2026, 12, 13), date(2026, 12, 20), date(2026, 12, 27)]
+        for sunday in sundays:
+            row = daily_row(daily, sunday)
+            self.assertEqual(row[2].value, "Sunday")
+            self.assertEqual(row[6].value, "00:00")
+            self.assertEqual(row[7].value, "Paid Weekly Off")
+            self.assertIsNone(row[4].value)
+            self.assertIsNone(row[5].value)
+            self.assertTrue(str(row[0].fill.start_color.rgb).endswith("EDEDED"))
+
+        monday = daily_row(daily, date(2026, 12, 7))
+        self.assertEqual(monday[7].value, "Absent")
+        self.assertEqual(monday[6].value, "00:00")
+
+        summary = sheet(wb, "Summary")
+        self.assertEqual(
+            summary_value(summary, "Total calendar days in reporting period"), 31
+        )
+        self.assertEqual(
+            summary_value(summary, "Working days (excludes paid weekly offs)"), 27
+        )
+        self.assertEqual(
+            summary_value(summary, "Paid weekly off days (Sundays)"), 4
+        )
+        self.assertEqual(summary_value(summary, "Absent days (no record)"), 27)
+
+    def test_custom_range_includes_sunday_without_counting_it_as_absence(self):
+        response = self.post_report(
+            report_type="custom",
+            start_date="2026-12-12",
+            end_date="2026-12-14",
+        )
+
+        wb = workbook_from_response(response)
+        daily = sheet(wb, "Daily Attendance")
+        sunday = daily_row(daily, date(2026, 12, 13))
+        self.assertEqual(sunday[7].value, "Paid Weekly Off")
+        self.assertEqual(sunday[6].value, "00:00")
+        self.assertEqual(daily_row(daily, date(2026, 12, 12))[7].value, "Absent")
+        self.assertEqual(daily_row(daily, date(2026, 12, 14))[7].value, "Absent")
+
+        summary = sheet(wb, "Summary")
+        self.assertEqual(
+            summary_value(summary, "Total calendar days in reporting period"), 3
+        )
+        self.assertEqual(
+            summary_value(summary, "Working days (excludes paid weekly offs)"), 2
+        )
+        self.assertEqual(
+            summary_value(summary, "Paid weekly off days (Sundays)"), 1
+        )
+        self.assertEqual(summary_value(summary, "Absent days (no record)"), 2)
+
+    def test_sunday_attendance_record_is_kept_but_not_counted(self):
+        self.create_session(local_dt(2026, 12, 13, 9), local_dt(2026, 12, 13, 17))
+
+        response = self.post_report(
+            report_type="custom",
+            start_date="2026-12-13",
+            end_date="2026-12-13",
+        )
+
+        wb = workbook_from_response(response)
+        daily = sheet(wb, "Daily Attendance")
+        row = daily_row(daily, date(2026, 12, 13))
+
+        self.assertEqual(row[2].value, "Sunday")
+        self.assertEqual(row[4].value, local_dt(2026, 12, 13, 9).replace(tzinfo=None))
+        self.assertEqual(row[5].value, local_dt(2026, 12, 13, 17).replace(tzinfo=None))
+        self.assertEqual(row[6].value, "00:00")
+        self.assertEqual(row[7].value, "Paid Weekly Off")
+
+        summary = sheet(wb, "Summary")
+        self.assertEqual(summary_value(summary, "Total working hours"), 0)
+        self.assertEqual(summary_value(summary, "Completed sessions"), 0)
+        self.assertEqual(
+            summary_value(summary, "Sessions on paid weekly off days (not counted)"), 1
+        )
+        self.assertEqual(summary_value(summary, "Days with recorded attendance"), 0)
+        self.assertEqual(
+            summary_value(summary, "Paid weekly off days (Sundays)"), 1
+        )
+        self.assertEqual(summary_value(summary, "Absent days (no record)"), 0)
+
+        sessions = sheet(wb, "Session Details")
+        self.assertIn("paid weekly off", sessions.cell(row=6, column=14).value.lower())
+        self.assertEqual(Attendance.objects.count(), 1)
+
+    def test_sunday_open_session_is_still_paid_weekly_off(self):
+        self.create_session(local_dt(2026, 12, 13, 9))
+
+        response = self.post_report(
+            report_type="custom",
+            start_date="2026-12-13",
+            end_date="2026-12-13",
+        )
+
+        wb = workbook_from_response(response)
+        daily = sheet(wb, "Daily Attendance")
+        row = daily_row(daily, date(2026, 12, 13))
+
+        self.assertEqual(row[2].value, "Sunday")
+        self.assertEqual(row[4].value, local_dt(2026, 12, 13, 9).replace(tzinfo=None))
+        self.assertIsNone(row[5].value)
+        self.assertEqual(row[6].value, "00:00")
+        self.assertEqual(row[7].value, "Paid Weekly Off")
+
+        summary = sheet(wb, "Summary")
+        self.assertEqual(summary_value(summary, "Incomplete sessions"), 0)
+        self.assertEqual(summary_value(summary, "Total working hours"), 0)
+        self.assertEqual(
+            summary_value(summary, "Sessions on paid weekly off days (not counted)"), 1
+        )
+
+    def test_report_generation_does_not_create_records(self):
+        self.create_session(local_dt(2026, 12, 1, 9), local_dt(2026, 12, 1, 10))
+        before = Attendance.objects.count()
+
+        self.post_report()
+
+        self.assertEqual(Attendance.objects.count(), before)
+
+    def test_future_and_today_statuses_are_preserved(self):
+        response = self.post_report(
+            report_type="custom",
+            start_date="2027-01-01",
+            end_date="2027-01-02",
+        )
+
+        wb = workbook_from_response(response)
+        daily = sheet(wb, "Daily Attendance")
+        self.assertEqual(daily_row(daily, date(2027, 1, 1))[7].value, "No Record Yet")
+        self.assertEqual(daily_row(daily, date(2027, 1, 2))[7].value, "Future")
 
     def test_end_date_before_start_date_is_rejected(self):
         response = self.post_report(

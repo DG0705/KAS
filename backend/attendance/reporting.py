@@ -21,7 +21,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
 from .models import Attendance
-from .services import local_day_bounds
+from .services import PAID_WEEKLY_OFF_STATUS, is_paid_weekly_off, local_day_bounds
 
 # ---------------------------------------------------------------------------
 # Presentation constants
@@ -40,7 +40,9 @@ ALT_FILL = PatternFill("solid", fgColor="F2F7F5")
 INCOMPLETE_FILL = PatternFill("solid", fgColor="FFF1CC")
 INVALID_FILL = PatternFill("solid", fgColor="FADBD8")
 AUTO_FILL = PatternFill("solid", fgColor="DDEBF7")
-ABSENT_FILL = PatternFill("solid", fgColor="F2F2F2")
+ABSENT_FILL = PatternFill("solid", fgColor="FBE3E3")
+PRESENT_FILL = PatternFill("solid", fgColor="E4F2E8")
+SUNDAY_FILL = PatternFill("solid", fgColor="EDEDED")
 FUTURE_FILL = PatternFill("solid", fgColor="FFFFFF")
 THIN_BORDER = Border(
     left=Side(style="thin", color="D0D7DE"),
@@ -64,15 +66,10 @@ DAILY_HEADERS = [
     "Date",
     "Day",
     "Employee Name",
-    "Employee ID",
-    "Email",
-    "Attendance Type",
-    "First Punch In",
-    "Last Punch Out",
-    "Total Working Hours",
-    "Total Working Time",
+    "Punch In",
+    "Punch Out",
+    "Working Hours",
     "Attendance Status",
-    "Remarks",
 ]
 
 SESSION_HEADERS = [
@@ -92,7 +89,7 @@ SESSION_HEADERS = [
     "Remarks",
 ]
 
-DAILY_WIDTHS = [8, 13, 12, 24, 12, 30, 16, 16, 16, 18, 18, 18, 52]
+DAILY_WIDTHS = [8, 13, 12, 28, 14, 14, 16, 22]
 SESSION_WIDTHS = [8, 13, 12, 9, 24, 12, 22, 22, 16, 24, 18, 18, 24, 52]
 
 
@@ -112,6 +109,7 @@ class SessionDetail:
     is_incomplete: bool = False
     is_invalid: bool = False
     is_auto_closed: bool = False
+    is_paid_weekly_off: bool = False
 
 
 @dataclass
@@ -123,6 +121,7 @@ class DailyAttendance:
     total_seconds: int = 0
     status: str = "Absent"
     remarks: list[str] = field(default_factory=list)
+    is_paid_weekly_off: bool = False
 
     @property
     def attendance_types(self) -> list[str]:
@@ -157,8 +156,11 @@ class DailyAttendance:
 @dataclass
 class ReportSummary:
     total_days: int
+    working_days: int
+    paid_weekly_off_days: int
     attended_days: int
     absent_days: int
+    sessions_on_paid_weekly_off: int
     completed_sessions: int
     incomplete_sessions: int
     invalid_sessions: int
@@ -240,6 +242,12 @@ def _seconds_to_duration_fraction(seconds: int) -> float:
 
 def _decimal_hours(seconds: int) -> float:
     return round(seconds / 3600, 2)
+
+
+def _format_hours_minutes(seconds: int) -> str:
+    """Return a fixed ``HH:MM`` working-hours label (for example ``08:30``)."""
+    total_minutes = int(round(seconds / 60))
+    return f"{total_minutes // 60:02d}:{total_minutes % 60:02d}"
 
 
 def _session_status_and_remark(record: Attendance) -> tuple[str, str, bool, bool, bool, bool, int]:
@@ -333,6 +341,7 @@ def collect_report_data(
             is_incomplete=incomplete,
             is_invalid=invalid,
             is_auto_closed=auto,
+            is_paid_weekly_off=is_paid_weekly_off(local_date),
         )
         sessions.append(session)
         by_date.setdefault(local_date, []).append(session)
@@ -341,7 +350,12 @@ def collect_report_data(
     daily_rows: list[DailyAttendance] = []
     current = start_date
     while current <= end_date:
-        row = DailyAttendance(day=current, sessions=by_date.get(current, []))
+        paid_off = is_paid_weekly_off(current)
+        row = DailyAttendance(
+            day=current,
+            sessions=by_date.get(current, []),
+            is_paid_weekly_off=paid_off,
+        )
         if row.sessions:
             completed = [s for s in row.sessions if not s.is_incomplete and not s.is_invalid]
             row.first_punch_in = min(s.record.punch_in for s in row.sessions)
@@ -349,14 +363,9 @@ def collect_report_data(
                 s.record.punch_out for s in completed if s.record.punch_out is not None
             ]
             row.last_punch_out = max(completed_outs) if completed_outs else None
-            row.total_seconds = sum(s.duration_seconds for s in completed)
-
-            if any(s.is_incomplete for s in row.sessions):
-                row.status = "Incomplete"
-            elif completed:
-                row.status = "Present"
-            else:
-                row.status = "Invalid"
+            row.total_seconds = (
+                0 if paid_off else sum(s.duration_seconds for s in completed)
+            )
 
             if len(row.sessions) > 1:
                 row.remarks.append(f"{len(row.sessions)} attendance sessions.")
@@ -368,8 +377,25 @@ def collect_report_data(
                 row.remarks.append("Includes invalid timestamp data; excluded from totals.")
             if any(s.crosses_midnight for s in row.sessions):
                 row.remarks.append("Includes a midnight-crossing session.")
+
+            if paid_off:
+                row.status = PAID_WEEKLY_OFF_STATUS
+                row.remarks.append(
+                    "Every Sunday is a paid weekly off; recorded attendance is "
+                    "retained for audit but excluded from working-day and "
+                    "working-hour totals."
+                )
+            elif any(s.is_incomplete for s in row.sessions):
+                row.status = "Incomplete"
+            elif completed:
+                row.status = "Present"
+            else:
+                row.status = "Invalid"
         else:
-            if current > today:
+            if paid_off:
+                row.status = PAID_WEEKLY_OFF_STATUS
+                row.remarks.append("Every Sunday is a paid weekly off.")
+            elif current > today:
                 row.status = "Future"
                 row.remarks.append("Future date.")
             elif current == today:
@@ -382,18 +408,28 @@ def collect_report_data(
         daily_rows.append(row)
         current += timedelta(days=1)
 
-    completed_sessions = [s for s in sessions if not s.is_incomplete and not s.is_invalid]
-    incomplete_sessions = [s for s in sessions if s.is_incomplete]
-    invalid_sessions = [s for s in sessions if s.is_invalid]
+    paid_off_sessions = [s for s in sessions if s.is_paid_weekly_off]
+    counted_sessions = [s for s in sessions if not s.is_paid_weekly_off]
+    completed_sessions = [
+        s for s in counted_sessions if not s.is_incomplete and not s.is_invalid
+    ]
+    incomplete_sessions = [s for s in counted_sessions if s.is_incomplete]
+    invalid_sessions = [s for s in counted_sessions if s.is_invalid]
     auto_closed_sessions = [s for s in completed_sessions if s.is_auto_closed]
     anomaly_sessions = incomplete_sessions + invalid_sessions + auto_closed_sessions
 
     total_seconds = sum(s.duration_seconds for s in completed_sessions)
-    attended_days = sum(1 for row in daily_rows if row.sessions)
+    attended_days = sum(
+        1 for row in daily_rows if row.sessions and not row.is_paid_weekly_off
+    )
+    paid_weekly_off_days = sum(1 for row in daily_rows if row.is_paid_weekly_off)
     summary = ReportSummary(
         total_days=len(daily_rows),
+        working_days=len(daily_rows) - paid_weekly_off_days,
+        paid_weekly_off_days=paid_weekly_off_days,
         attended_days=attended_days,
         absent_days=sum(1 for row in daily_rows if row.status == "Absent"),
+        sessions_on_paid_weekly_off=len(paid_off_sessions),
         completed_sessions=len(completed_sessions),
         incomplete_sessions=len(incomplete_sessions),
         invalid_sessions=len(invalid_sessions),
@@ -407,8 +443,12 @@ def collect_report_data(
             if attended_days
             else 0.0
         ),
-        office_days=sum(1 for row in daily_rows if row.has_office),
-        site_days=sum(1 for row in daily_rows if row.has_site),
+        office_days=sum(
+            1 for row in daily_rows if row.has_office and not row.is_paid_weekly_off
+        ),
+        site_days=sum(
+            1 for row in daily_rows if row.has_site and not row.is_paid_weekly_off
+        ),
     )
 
     if report_label is None:
@@ -501,8 +541,7 @@ def _build_daily_sheet(wb: Workbook, bundle: ReportBundle) -> None:
         2,
         [
             ("Employee:", bundle.employee.name),
-            ("Employee ID:", bundle.employee.id),
-            ("Email:", bundle.employee.email),
+            ("Reporting period:", bundle.report_label),
         ],
         last_column,
     )
@@ -510,88 +549,104 @@ def _build_daily_sheet(wb: Workbook, bundle: ReportBundle) -> None:
         ws,
         3,
         [
-            ("Reporting period:", bundle.report_label),
             ("Report type:", bundle.report_type.title()),
-        ],
-        last_column,
-    )
-    _write_meta_line(
-        ws,
-        4,
-        [
             (
                 "Generated:",
                 _to_local_naive(bundle.generated_at).strftime(DATETIME_DISPLAY_FORMAT),
             ),
-            ("Timezone:", settings.TIME_ZONE),
         ],
         last_column,
     )
+    ws.merge_cells(
+        start_row=4, start_column=1, end_row=4, end_column=last_column
+    )
+    rule_cell = ws.cell(
+        row=4,
+        column=1,
+        value=(
+            "Weekly off rule: every Sunday is a Paid Weekly Off. Sundays are not "
+            "counted as working days or absences and do not reduce leave balances."
+        ),
+    )
+    rule_cell.font = Font(italic=True, color="52606D")
+    rule_cell.fill = PatternFill("solid", fgColor="F2F7F5")
+    rule_cell.alignment = Alignment(vertical="center", wrap_text=True)
+    ws.row_dimensions[4].height = 22
 
     header_row = 6
     _write_header(ws, header_row, DAILY_HEADERS)
     ws.freeze_panes = "A7"
 
+    status_styles = {
+        "Present": (PRESENT_FILL, "1E6B3A"),
+        PAID_WEEKLY_OFF_STATUS: (SUNDAY_FILL, "4D4D4D"),
+        "Incomplete": (INCOMPLETE_FILL, "8A5A00"),
+        "Invalid": (INVALID_FILL, "9C1C1C"),
+        "Absent": (ABSENT_FILL, "9C1C1C"),
+        "Future": (FUTURE_FILL, "7B8794"),
+        "No Record Yet": (AUTO_FILL, "1F4E79"),
+    }
+
     row_number = header_row + 1
     for index, row in enumerate(bundle.daily_rows, start=1):
-        ws.cell(row=row_number, column=1, value=index)
+        sr_cell = ws.cell(row=row_number, column=1, value=index)
         date_cell = ws.cell(row=row_number, column=2, value=row.day)
         date_cell.number_format = DATE_FORMAT
-        ws.cell(row=row_number, column=3, value=row.day.strftime("%A"))
+        day_cell = ws.cell(row=row_number, column=3, value=row.day.strftime("%A"))
         ws.cell(row=row_number, column=4, value=bundle.employee.name)
-        ws.cell(row=row_number, column=5, value=bundle.employee.id)
-        ws.cell(row=row_number, column=6, value=bundle.employee.email)
-        ws.cell(row=row_number, column=7, value=row.attendance_type_label)
 
         if row.first_punch_in:
             first_cell = ws.cell(
-                row=row_number, column=8, value=_to_local_naive(row.first_punch_in)
+                row=row_number, column=5, value=_to_local_naive(row.first_punch_in)
             )
             first_cell.number_format = TIME_FORMAT
         else:
-            ws.cell(row=row_number, column=8, value="-")
+            ws.cell(row=row_number, column=5, value=None)
 
         if row.last_punch_out:
             last_cell = ws.cell(
-                row=row_number, column=9, value=_to_local_naive(row.last_punch_out)
+                row=row_number, column=6, value=_to_local_naive(row.last_punch_out)
             )
             last_cell.number_format = TIME_FORMAT
         else:
-            ws.cell(row=row_number, column=9, value="-")
+            ws.cell(row=row_number, column=6, value=None)
 
         hours_cell = ws.cell(
-            row=row_number, column=10, value=_decimal_hours(row.total_seconds)
-        )
-        hours_cell.number_format = HOURS_FORMAT
-        duration_cell = ws.cell(
             row=row_number,
-            column=11,
-            value=_seconds_to_duration_fraction(row.total_seconds),
+            column=7,
+            value=_format_hours_minutes(row.total_seconds),
         )
-        duration_cell.number_format = DURATION_FORMAT
+        hours_cell.alignment = CENTER_ALIGNMENT
 
-        status_cell = ws.cell(row=row_number, column=12, value=row.status)
+        status_cell = ws.cell(row=row_number, column=8, value=row.status)
         status_cell.alignment = CENTER_ALIGNMENT
-        status_cell.font = Font(bold=True)
-        ws.cell(row=row_number, column=13, value=" ".join(row.remarks).strip())
+        status_fill, status_colour = status_styles.get(
+            row.status, (None, "1F2933")
+        )
+        status_cell.font = Font(bold=True, color=status_colour)
 
-        fill = None
-        if row.status == "Incomplete":
-            fill = INCOMPLETE_FILL
-        elif row.status == "Invalid":
-            fill = INVALID_FILL
-        elif row.status == "Absent":
-            fill = ABSENT_FILL
+        if row.is_paid_weekly_off:
+            fill = SUNDAY_FILL
+        elif status_fill is not None:
+            fill = status_fill
         elif any(session.is_auto_closed for session in row.sessions):
             fill = AUTO_FILL
         elif index % 2 == 0:
             fill = ALT_FILL
+        else:
+            fill = None
         if fill is not None:
             for column in range(1, last_column + 1):
                 ws.cell(row=row_number, column=column).fill = fill
 
-        for column in range(8, 12):
+        for column in (1, 2, 3, 5, 6, 8):
             ws.cell(row=row_number, column=column).alignment = CENTER_ALIGNMENT
+        ws.cell(row=row_number, column=4).alignment = Alignment(
+            vertical="center", wrap_text=False
+        )
+        ws.row_dimensions[row_number].height = 20
+        sr_cell.alignment = CENTER_ALIGNMENT
+        day_cell.alignment = CENTER_ALIGNMENT
         _apply_data_border(ws, row_number, last_column)
         row_number += 1
 
@@ -602,10 +657,10 @@ def _build_daily_sheet(wb: Workbook, bundle: ReportBundle) -> None:
 
     footer_row = row_number + 1
     notes = [
-        "Working hours are calculated from completed punch-in/punch-out pairs only. Open sessions are marked INCOMPLETE and are not counted.",
+        "Working hours sum only completed punch-in/punch-out sessions. Breaks between sessions are not counted; open sessions are Incomplete and excluded.",
         "Sessions are attributed to the local calendar date of their punch-in. A session crossing midnight is counted in full on its punch-in date.",
-        "Absent rows represent calendar dates with no attendance record. Weekends and holidays are not modelled in KAS; interpret them accordingly.",
-        "Rows marked auto-closed were closed by the scheduled safety sweep, not by a verified employee punch-out.",
+        "Every Sunday is a Paid Weekly Off: it is never Absent, does not count as a working day, and is excluded from working-hour totals. Any Sunday punch records are shown for reference only.",
+        "Dates without a record are Absent only when they are not Sundays. Future dates are marked Future; today without a record is No Record Yet.",
     ]
     for note in notes:
         ws.merge_cells(
@@ -618,6 +673,12 @@ def _build_daily_sheet(wb: Workbook, bundle: ReportBundle) -> None:
         cell.font = Font(italic=True, size=9, color="52606D")
         cell.alignment = Alignment(wrap_text=True, vertical="top")
         footer_row += 1
+
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = f"{header_row}:{header_row}"
 
 
 def _build_session_sheet(wb: Workbook, bundle: ReportBundle) -> None:
@@ -705,7 +766,14 @@ def _build_session_sheet(wb: Workbook, bundle: ReportBundle) -> None:
             )
         else:
             ws.cell(row=row_number, column=13, value="-")
-        ws.cell(row=row_number, column=14, value=session.remark)
+        remark = session.remark
+        if session.is_paid_weekly_off:
+            weekly_off_note = (
+                "Sunday paid weekly off; session retained for audit only and "
+                "excluded from working-day and working-hour totals."
+            )
+            remark = f"{weekly_off_note} {remark}".strip()
+        ws.cell(row=row_number, column=14, value=remark)
 
         fill = None
         if session.is_incomplete:
@@ -732,7 +800,7 @@ def _build_session_sheet(wb: Workbook, bundle: ReportBundle) -> None:
 
 
 def _build_summary_sheet(wb: Workbook, bundle: ReportBundle) -> None:
-    ws = wb.create_sheet("Summary", 0)
+    ws = wb.create_sheet("Summary", 1)
     ws.sheet_view.showGridLines = False
     for column, width in enumerate([38, 28, 18, 80], start=1):
         ws.column_dimensions[get_column_letter(column)].width = width
@@ -790,9 +858,24 @@ def _build_summary_sheet(wb: Workbook, bundle: ReportBundle) -> None:
 
     current_row += 1
     section("Attendance Summary")
-    item("Total days in reporting period", summary.total_days, MINUTES_FORMAT)
+    item("Total calendar days in reporting period", summary.total_days, MINUTES_FORMAT)
+    item(
+        "Working days (excludes paid weekly offs)",
+        summary.working_days,
+        MINUTES_FORMAT,
+    )
+    item(
+        "Paid weekly off days (Sundays)",
+        summary.paid_weekly_off_days,
+        MINUTES_FORMAT,
+    )
     item("Days with recorded attendance", summary.attended_days, MINUTES_FORMAT)
     item("Absent days (no record)", summary.absent_days, MINUTES_FORMAT)
+    item(
+        "Sessions on paid weekly off days (not counted)",
+        summary.sessions_on_paid_weekly_off,
+        MINUTES_FORMAT,
+    )
     item("Completed sessions", summary.completed_sessions, MINUTES_FORMAT)
     item("Incomplete sessions", summary.incomplete_sessions, MINUTES_FORMAT)
     item("Invalid sessions", summary.invalid_sessions, MINUTES_FORMAT)
@@ -831,13 +914,14 @@ def _build_summary_sheet(wb: Workbook, bundle: ReportBundle) -> None:
     current_row += 1
     section("Calculation Rules And Notes")
     notes = [
+        "Every Sunday is a Paid Weekly Off. Sundays are never counted as Absent, are excluded from working days, working hours, session totals, and office/site day counts, and do not reduce any leave balance.",
         "Working hours are calculated only from completed sessions: punch_out - punch_in. Open punch-ins are incomplete and are never counted.",
         "A day is attributed to the employee's local calendar date (Asia/Kolkata by default) of the punch-in timestamp. Sessions that cross midnight are counted in full on the punch-in date.",
         "Multiple sessions on the same date are summed. Breaks between sessions are not counted as working time.",
         "Auto-closed records are included in totals but are flagged; they are not proof that the employee physically punched out at midnight.",
         "Invalid timestamp sequences (punch-out not after punch-in) are excluded from totals and flagged.",
-        "Calendar dates without any attendance record are reported as Absent. KAS does not currently model weekends or holidays, so HR should interpret those rows accordingly.",
-        "Dates after the report generation date are marked Future; today with no record is marked No Record Yet.",
+        "Sunday punch records are kept in Session Details for audit only. The report does not create, modify, or delete attendance or leave records.",
+        "Calendar dates without any attendance record are reported as Absent only when they are not Sundays. Dates after the report generation date are Future; today with no record is No Record Yet.",
     ]
     for note in notes:
         ws.merge_cells(
@@ -854,12 +938,13 @@ def _build_summary_sheet(wb: Workbook, bundle: ReportBundle) -> None:
 
 def build_attendance_workbook(bundle: ReportBundle) -> Workbook:
     wb = Workbook()
-    # The default sheet is removed after our explicit sheets are created.
+    # Remove the default sheet before adding our explicit sheets so Daily
+    # Attendance is the first, primary sheet managers see when the workbook opens.
     default_sheet = wb.active
+    wb.remove(default_sheet)
     _build_daily_sheet(wb, bundle)
     _build_session_sheet(wb, bundle)
     _build_summary_sheet(wb, bundle)
-    wb.remove(default_sheet)
     wb.active = 0
     wb.properties.title = "KAS Employee Attendance Report"
     wb.properties.subject = f"{bundle.employee.name} - {bundle.report_label}"

@@ -5,6 +5,19 @@ from django.utils import timezone
 
 from .models import Attendance, SiteVisit
 
+PAID_WEEKLY_OFF_STATUS = "Paid Weekly Off"
+
+
+def is_paid_weekly_off(day) -> bool:
+    """Return ``True`` when ``day`` is the KAS paid weekly off (Sunday).
+
+    KAS treats every Sunday as a paid weekly off. This is report/business logic
+    only: it never creates leave records, attendance records, or database
+    changes. The rule is shared so the Excel export and any future attendance
+    calculation use the same definition.
+    """
+    return day.weekday() == 6
+
 
 def get_open_attendance(employee):
     return (
