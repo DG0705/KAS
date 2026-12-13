@@ -162,12 +162,15 @@
     </form>
 
     <div class="kas-note">
-      <strong>Report rules:</strong> working hours use completed punch-in/punch-out
-      sessions only. Multiple sessions on the same day are summed, breaks are not
-      counted, open punch-ins are marked <em>Incomplete</em>, and sessions crossing
-      midnight are attributed to the punch-in date. Auto-closed records are flagged
-      and are not treated as verified physical punch-outs. Dates with no record are
-      reported as <em>Absent</em>; KAS does not model weekends or holidays.
+      <strong>Report rules:</strong> the primary <em>Daily Attendance</em> sheet shows
+      one row per date with punch in, punch out, working hours in <em>HH:MM</em>, and
+      status. Working hours use completed punch-in/punch-out sessions only. Multiple
+      sessions on the same day are summed, breaks are not counted, open punch-ins are
+      marked <em>Incomplete</em>, and sessions crossing midnight are attributed to the
+      punch-in date. Every Sunday is a <em>Paid Weekly Off</em>: it is never
+      <em>Absent</em>, contributes <em>00:00</em> working hours, and is excluded from
+      working-day and absence counts. Other dates with no record are reported as
+      <em>Absent</em>.
     </div>
   </div>
 

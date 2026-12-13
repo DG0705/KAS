@@ -312,25 +312,39 @@ Validation rules:
 - A reporting period cannot exceed 366 days.
 - The report has no public URL and requires administrator access.
 
-The workbook contains three sheets:
+The workbook contains three sheets, with **Daily Attendance** first and primary:
 
-1. **Summary** - employee details, period, generation time, day and session counts,
-   anomalies, total hours, average hours per attended day, and office/site day counts.
-2. **Daily Attendance** - every calendar date in the period with type, first punch-in,
-   last punch-out, total hours, total working time, status, and remarks.
+1. **Daily Attendance** - every calendar date with exactly eight columns:
+   `Sr. No.`, `Date`, `Day`, `Employee Name`, `Punch In`, `Punch Out`,
+   `Working Hours`, and `Attendance Status`. Dates use `DD-MM-YYYY`, working hours use
+   `HH:MM`, the header is frozen and filtered, and Sundays are highlighted light grey.
+2. **Summary** - employee details, period, generation time, calendar/working/paid-weekly-off
+   day counts, session counts, anomalies, total hours, average hours per attended day,
+   and office/site day counts.
 3. **Session Details** - every session with punch-in/out, type, status, duration,
-   punch-out source, and remarks.
+   punch-out source, and remarks. Sunday sessions are retained here for audit only.
 
 Report day statuses:
 
 | Status | Meaning |
 | --- | --- |
-| `Present` | At least one completed session exists. |
+| `Present` | At least one completed session exists on a non-Sunday. |
+| `Paid Weekly Off` | Every Sunday, regardless of whether a punch record exists. Never absent; zero working hours; excluded from working-day and working-hour totals. |
 | `Incomplete` | At least one open session exists. Totals include only completed sessions. |
 | `Invalid` | No completed session and only invalid timestamp data. |
-| `Absent` | A past date with no attendance record. |
+| `Absent` | A past non-Sunday date with no attendance record. |
 | `Future` | A date after the report generation date. |
 | `No Record Yet` | Today with no attendance record. |
+
+Sunday rules:
+
+- Every Sunday is a paid weekly off and is never counted as an absence.
+- Sundays do not count as working days and contribute `00:00` working hours.
+- Sunday punch records are shown in Daily Attendance when they exist and in Session
+  Details for audit, but they are excluded from working-hour, session, office/site,
+  and average totals.
+- The report does not create leave or attendance records and does not reduce any leave
+  balance. Existing attendance history is left untouched.
 
 Report filenames:
 
